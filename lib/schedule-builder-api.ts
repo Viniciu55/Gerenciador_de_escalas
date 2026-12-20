@@ -50,16 +50,16 @@ export type AnyRole = BandRole | SoundRole | MediaRole
 export type RoleType = typeof BAND_ROLES[number] | typeof SOUND_ROLES[number] | typeof MEDIA_ROLES[number]
 
 // Helper function to get roles based on schedule type
-export function getRolesForScheduleType(scheduleType: string): RoleType[] {
+export function getRolesForScheduleType(scheduleType: string): readonly RoleType[] {
   switch (scheduleType) {
     case 'louvor':
-      return BAND_ROLES as RoleType[]
+      return BAND_ROLES
     case 'sonoplastia':
-      return SOUND_ROLES as RoleType[]
+      return SOUND_ROLES
     case 'midia':
-      return MEDIA_ROLES as RoleType[]
+      return MEDIA_ROLES
     default:
-      return BAND_ROLES as RoleType[]
+      return BAND_ROLES
   }
 }
 
