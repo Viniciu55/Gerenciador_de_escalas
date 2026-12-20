@@ -14,8 +14,8 @@ const TITLES: Record<ScheduleType, string> = {
   sonoplastia: "🎚️ ESCALA DA SONOPLASTIA",
   midia: "💻 ESCALA DA MÍDIA",
 }
-const DIVIDER = "━━━━━━━━━━━━━━━━━━"
-const weekday = new Intl.DateTimeFormat("pt-BR", { weekday: "short" })
+const DIVIDER = "━━━━━━━━━━━━━━━━━━━"
+const weekday = new Intl.DateTimeFormat("pt-BR", { weekday: "long" })
 
 function formatDate(date: Date) {
   return `${format(date, "dd/MM")} (${weekday.format(date)})`
@@ -42,18 +42,19 @@ export function CopyScheduleButton({ scheduleType, rehearsal, sunday, cells }: C
   }, [copied])
 
   async function handleCopy() {
-    const text = [
-      TITLES[scheduleType],
-      DIVIDER,
-      ...dates,
-      DIVIDER,
-      "",
-      ...cells.map(({ role, name }) => {
-        const label = role.key === "ministro" ? "Ministro(a)" : role.label
-        return `${role.icon} *${label}*: ${name?.trim() || "—"}`
-      }),
-      DIVIDER,
-    ].join("\n")
+    const title = TITLES[scheduleType]
+    const lines = [sunday ? `${title} *${format(sunday, "dd/MM")}*` : title]
+    if (rehearsal) lines.push(`• 📅 ENSAIO: *${formatDate(rehearsal)}*`)
+
+    const assignments: string[] = []
+    for (const { role, name } of cells) {
+      const member = name?.trim()
+      if (!member) continue
+      const label = role.key === "ministro" ? "Ministro(a)" : role.label
+      assignments.push(` ${role.icon} ${label}: *${member}*`)
+    }
+    if (assignments.length) lines.push(DIVIDER, ...assignments, DIVIDER)
+    const text = lines.join("\n")
 
     try {
       await navigator.clipboard.writeText(text)
