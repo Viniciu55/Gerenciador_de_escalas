@@ -10,8 +10,8 @@ import {
   eachDayOfInterval,
   getDay,
   startOfWeek,
-  endOfWeek,
   isSameWeek,
+  isToday,
 } from "date-fns"
 import { ptBR } from "date-fns/locale"
 
@@ -34,6 +34,7 @@ import {
   getRolesForScheduleType,
   MEDIA_ROLES,
 } from "@/lib/schedule-builder-api"
+import { CopyScheduleButton } from "./copy-schedule-button"
 import { GlobalHeader } from "./global-header"
 
 // --- CONSTANTES ---
@@ -46,13 +47,7 @@ const STATUS_STYLES: Record<ScheduleStatus, { bg: string; text: string; icon: Re
 
 // --- LOGICA DE DATAS ---
 
-function getScheduleDays(monthDate: Date, sundaysOnly: boolean, viewMode: "month" | "week", selectedWeekDate?: Date): Date[] {
-  if (viewMode === "week" && selectedWeekDate) {
-    const start = startOfWeek(selectedWeekDate, { weekStartsOn: 4 })
-    const end = endOfWeek(selectedWeekDate, { weekStartsOn: 4 })
-    return eachDayOfInterval({ start, end }).filter(d => sundaysOnly ? getDay(d) === 0 : (getDay(d) === 4 || getDay(d) === 0))
-  }
-
+function getScheduleDays(monthDate: Date, sundaysOnly: boolean): Date[] {
   const start = startOfMonth(monthDate)
   const end = endOfMonth(monthDate)
   let allDays = eachDayOfInterval({ start, end })
@@ -170,7 +165,7 @@ function MemberPickerDialog({ open, onClose, members, role, dates, onSelect, onR
 export function ScheduleBuilder({ scheduleType, onBack, showMergedCells = false }: { scheduleType: ScheduleType, onBack: () => void, showMergedCells?: boolean }) {
   const [monthOffset, setMonthOffset] = useState(0)
   const [viewMode, setViewMode] = useState<"month" | "week">("month")
-  const [selectedWeekDate, setSelectedWeekDate] = useState<Date>(new Date())
+  const [selectedWeek, setSelectedWeek] = useState(0)
   const [isLoading, setIsLoading] = useState(true)
   const [isExporting, setIsExporting] = useState(false)
   const [builtEntries, setBuiltEntries] = useState<BuiltScheduleEntry[]>([])
@@ -186,30 +181,22 @@ export function ScheduleBuilder({ scheduleType, onBack, showMergedCells = false 
   const currentMonthDate = useMemo(() => startOfMonth(addMonths(new Date(), monthOffset)), [monthOffset])
   const monthLabel = format(currentMonthDate, "MMMM yyyy", { locale: ptBR })
   
-  const scheduleDays = useMemo(() => 
-    getScheduleDays(currentMonthDate, config.sundaysOnly, viewMode, selectedWeekDate), 
-    [currentMonthDate, config.sundaysOnly, viewMode, selectedWeekDate]
+  const monthDays = useMemo(
+    () => getScheduleDays(currentMonthDate, config.sundaysOnly),
+    [currentMonthDate, config.sundaysOnly]
   )
+  // Cada domingo identifica uma semana, inclusive quando o ensaio cai no mês anterior.
+  const weeksInMonth = monthDays.filter(day => getDay(day) === 0)
+  const selectedSunday = weeksInMonth[selectedWeek] ?? weeksInMonth[0]
+  const scheduleDays = useMemo(() => {
+    if (viewMode === "month") return monthDays
+    return monthDays.filter(day => isSameWeek(day, selectedSunday, { weekStartsOn: 1 }))
+  }, [monthDays, viewMode, selectedSunday])
 
   const getDisplayDate = (date: Date) => {
     const key = format(date, "yyyy-MM-dd")
     return customDates[key] || date
   }
-
-  const weeksInMonth = useMemo(() => {
-    const allDaysOfMonth = getScheduleDays(currentMonthDate, config.sundaysOnly, "month")
-    const weeks: Date[] = []
-    const seenWeeks = new Set()
-
-    allDaysOfMonth.forEach(day => {
-      const weekKey = format(startOfWeek(day, { weekStartsOn: 0 }), "yyyy-MM-dd")
-      if (!seenWeeks.has(weekKey)) {
-        seenWeeks.add(weekKey)
-        weeks.push(day)
-      }
-    })
-    return weeks
-  }, [currentMonthDate, config.sundaysOnly])
 
   const groupedColumns = useMemo(() => {
     const canMerge = scheduleType === "louvor" && showMergedCells;
@@ -226,12 +213,27 @@ export function ScheduleBuilder({ scheduleType, onBack, showMergedCells = false 
     return Object.entries(weeks).sort().map(([key, val]) => ({ colKey: key, ...val, isMerged: !!(val.thursday && val.sunday) }))
   }, [scheduleDays, showMergedCells, scheduleType])
 
+  const roles = getRolesForScheduleType(scheduleType)
+  const columns = groupedColumns.map(col => {
+    // O louvor mesclado usa o domingo como chave, mesmo ao mudar o dia do ensaio.
+    const dateKey = format(col.sunday ?? col.thursday!, "yyyy-MM-dd")
+    let columnRoles = roles
+    if (scheduleType === "sonoplastia") {
+      columnRoles = col.sunday ? [...roles, ...MEDIA_ROLES] : roles.filter(role => role.key !== "apoio")
+    }
+    const cells = columnRoles.map(role => ({
+      role,
+      name: builtEntries.find(entry => entry.schedule_date === dateKey && entry.role === role.key)?.member_name,
+    }))
+    return { ...col, dateKey, rehearsal: col.thursday && getDisplayDate(col.thursday), cells }
+  })
+
   const loadData = useCallback(async () => {
     setIsLoading(true)
     try {
       const { getBuiltScheduleEntries } = await import("@/lib/schedule-builder-api")
-      const startDate = format(startOfMonth(currentMonthDate), "yyyy-MM-dd")
-      const endDate = format(endOfMonth(currentMonthDate), "yyyy-MM-dd")
+      const startDate = format(monthDays[0], "yyyy-MM-dd")
+      const endDate = format(monthDays[monthDays.length - 1], "yyyy-MM-dd")
       const entries = await getBuiltScheduleEntries(scheduleType, startDate, endDate)
       // Quando for sonoplastia, também carrega as entradas de mídia para exibir na tabela
       if (scheduleType === "sonoplastia") {
@@ -241,7 +243,7 @@ export function ScheduleBuilder({ scheduleType, onBack, showMergedCells = false 
         setBuiltEntries(entries)
       }
     } finally { setIsLoading(false) }
-  }, [scheduleType, currentMonthDate])
+  }, [scheduleType, monthDays])
 
   useEffect(() => { loadData() }, [loadData])
 
@@ -292,6 +294,8 @@ export function ScheduleBuilder({ scheduleType, onBack, showMergedCells = false 
       
       const clone = exportRef.current.cloneNode(true) as HTMLElement
       
+      clone.querySelector("[data-copy-row]")?.remove()
+
       // Removemos qualquer restrição que force a tabela a ocupar a largura total do monitor
       clone.style.width = "auto"
       clone.style.minWidth = "auto"
@@ -328,15 +332,15 @@ export function ScheduleBuilder({ scheduleType, onBack, showMergedCells = false 
         <div className="flex flex-wrap items-center gap-2 px-4 pb-3">
           <div className="flex items-center gap-1 rounded-lg border p-0.5 bg-muted/30">
             <button onClick={() => setViewMode("month")} className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium ${viewMode === "month" ? "bg-background shadow-sm text-foreground" : "text-muted-foreground"}`}><CalendarDays className="h-3.5 w-3.5" />Mensal</button>
-            <button onClick={() => { setViewMode("week"); if (weeksInMonth.length > 0) setSelectedWeekDate(weeksInMonth[0]) }} className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium ${viewMode === "week" ? "bg-background shadow-sm text-foreground" : "text-muted-foreground"}`}><Calendar className="h-3.5 w-3.5" />Semanal</button>
+            <button onClick={() => { setViewMode("week"); setSelectedWeek(0) }} className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium ${viewMode === "week" ? "bg-background shadow-sm text-foreground" : "text-muted-foreground"}`}><Calendar className="h-3.5 w-3.5" />Semanal</button>
           </div>
 
           {viewMode === "week" && (
             <div className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full">
               {weeksInMonth.map((weekDate, i) => {
-                const isSelected = isSameWeek(weekDate, selectedWeekDate, { weekStartsOn: 1 });
+                const isSelected = weekDate === selectedSunday
                 return (
-                  <button key={i} onClick={() => setSelectedWeekDate(weekDate)} className={`shrink-0 rounded-md px-2.5 py-1.5 text-xs font-bold transition-all ${isSelected ? "bg-primary text-primary-foreground shadow-sm" : "bg-muted text-muted-foreground hover:bg-muted/80"}`}>
+                  <button key={i} onClick={() => setSelectedWeek(i)} className={`shrink-0 rounded-md px-2.5 py-1.5 text-xs font-bold transition-all ${isSelected ? "bg-primary text-primary-foreground shadow-sm" : "bg-muted text-muted-foreground hover:bg-muted/80"}`}>
                     Sem {i + 1}
                   </button>
                 )
@@ -356,34 +360,48 @@ export function ScheduleBuilder({ scheduleType, onBack, showMergedCells = false 
             <div className="px-4 py-3 border-b flex items-center gap-3"><img src="/logo.jpg" alt="Logo" className="h-10 w-10 rounded-full object-cover" /><h2 className="text-sm font-bold text-foreground">Escala - {config.label} ({monthLabel})</h2></div>
             <table className="w-full text-sm border-collapse">
               <thead>
+                <tr data-copy-row className="border-b">
+                  <th scope="row" className="sticky left-0 z-[5] border-r bg-background px-3 py-2 text-left text-xs font-semibold text-muted-foreground">
+                    WhatsApp
+                  </th>
+                  {columns.map(col => (
+                    <td key={col.colKey} className="px-2 py-2 text-center">
+                      <CopyScheduleButton
+                        scheduleType={scheduleType}
+                        rehearsal={col.rehearsal}
+                        sunday={col.sunday}
+                        cells={col.cells}
+                      />
+                    </td>
+                  ))}
+                </tr>
                 <tr className="border-b bg-muted/40">
                   <th className="sticky left-0 z-[5] bg-background px-3 py-2.5 text-left text-xs font-bold w-[130px] border-r uppercase tracking-wider text-muted-foreground">Funcao</th>
-                  {groupedColumns.map(col => {
-                    const dates = [col.thursday, col.sunday].filter(Boolean) as Date[]
-                    const isToday = dates.some(d => format(d, "yyyy-MM-dd") === format(new Date(), "yyyy-MM-dd"))
+                  {columns.map(col => {
+                    const includesToday = (col.rehearsal && isToday(col.rehearsal)) || (col.sunday && isToday(col.sunday))
                     return (
-                      <th key={col.colKey} className={`px-2 py-2.5 text-center text-xs min-w-[120px] ${isToday ? "text-primary bg-primary/5" : "text-muted-foreground"}`}>
+                      <th key={col.colKey} className={`px-2 py-2.5 text-center text-xs min-w-[120px] ${includesToday ? "text-primary bg-primary/5" : "text-muted-foreground"}`}>
                         {col.isMerged ? (
                           <div className="flex flex-col gap-1.5">
                             <div className="flex items-center justify-center gap-0 text-center">
-                              <button onClick={() => setDateEditorOpen({ original: col.thursday!, current: getDisplayDate(col.thursday!) })} className="flex-1 hover:bg-primary/5 rounded py-1 transition-colors group text-center">
+                              <button onClick={() => setDateEditorOpen({ original: col.thursday!, current: col.rehearsal! })} className="flex-1 hover:bg-primary/5 rounded py-1 transition-colors group text-center">
                                 <span className="text-[10px] font-black uppercase tracking-tight opacity-70 block group-hover:text-primary">Ensaio</span>
-                                <span className={`text-base font-extrabold ${isToday ? 'text-primary' : 'text-foreground'}`}>{format(getDisplayDate(col.thursday!), "dd/MM")}</span>
-                                <span className="text-[10px] font-medium text-muted-foreground block">({format(getDisplayDate(col.thursday!), "eee", { locale: ptBR })})</span>
+                                <span className={`text-base font-extrabold ${includesToday ? 'text-primary' : 'text-foreground'}`}>{format(col.rehearsal!, "dd/MM")}</span>
+                                <span className="text-[10px] font-medium text-muted-foreground block">({format(col.rehearsal!, "eee", { locale: ptBR })})</span>
                               </button>
                               <div className="h-8 w-px bg-muted-foreground/10 mx-1" />
                               <div className="flex-1 text-center">
                                 <span className="text-[10px] font-black uppercase tracking-tight opacity-70 block">Culto</span>
-                                <span className={`text-base font-extrabold ${isToday ? 'text-primary' : 'text-foreground'}`}>{format(col.sunday!, "dd/MM")}</span>
+                                <span className={`text-base font-extrabold ${includesToday ? 'text-primary' : 'text-foreground'}`}>{format(col.sunday!, "dd/MM")}</span>
                                 <span className="text-[10px] font-medium text-muted-foreground block">(dom)</span>
                               </div>
                             </div>
                           </div>
                         ) : (
-                          <button onClick={col.thursday ? () => setDateEditorOpen({ original: col.thursday!, current: getDisplayDate(col.thursday!) }) : undefined} className={`flex flex-col gap-0.5 w-full ${col.thursday ? 'hover:bg-primary/5 rounded transition-colors group' : ''}`}>
+                          <button onClick={col.thursday ? () => setDateEditorOpen({ original: col.thursday!, current: col.rehearsal! }) : undefined} className={`flex flex-col gap-0.5 w-full ${col.thursday ? 'hover:bg-primary/5 rounded transition-colors group' : ''}`}>
                             <span className="text-[10px] font-black uppercase tracking-tight opacity-70 block group-hover:text-primary">{col.thursday ? "Ensaio" : "Culto"}</span>
-                            <span className={`text-base font-extrabold ${isToday ? 'text-primary' : 'text-foreground'}`}>{format(getDisplayDate(dates[0]), "dd/MM")}</span>
-                            <span className="text-[10px] font-medium text-muted-foreground block">({format(getDisplayDate(dates[0]), "eeee", { locale: ptBR })})</span>
+                            <span className={`text-base font-extrabold ${includesToday ? 'text-primary' : 'text-foreground'}`}>{format(col.rehearsal ?? col.sunday!, "dd/MM")}</span>
+                            <span className="text-[10px] font-medium text-muted-foreground block">({format(col.rehearsal ?? col.sunday!, "eeee", { locale: ptBR })})</span>
                           </button>
                         )}
                       </th>
@@ -392,52 +410,40 @@ export function ScheduleBuilder({ scheduleType, onBack, showMergedCells = false 
                 </tr>
               </thead>
               <tbody>
-                {getRolesForScheduleType(scheduleType).map(role => {
-                  // Para sonoplastia: "apoio" só aparece no domingo (culto), ensaio fica vazio
-                  const isSoundApoio = scheduleType === "sonoplastia" && role.key === "apoio"
-                  return (
-                    <tr key={role.key} className="border-b hover:bg-muted/30 transition-colors">
-                      <td className="sticky left-0 z-[5] bg-background px-3 py-2.5 border-r w-[130px]"><div className="flex items-center gap-2"><span className="inline-flex items-center justify-center h-7 w-7 rounded-lg bg-primary/10 text-primary shrink-0 text-lg">{role.icon}</span><span className="font-medium text-xs truncate text-foreground">{role.label}</span></div></td>
-                      {groupedColumns.map(col => {
-                        const dates = [col.thursday, col.sunday].filter(Boolean).map(d => format(d!, "yyyy-MM-dd"))
-                        // Para apoio na sonoplastia: se a coluna é de ensaio (quinta), célula vazia
-                        const isThursdayOnly = col.thursday && !col.sunday
-                        if (isSoundApoio && isThursdayOnly) {
-                          return <td key={col.colKey} className="px-2 py-2 text-center min-w-[120px]"><span className="text-muted-foreground/30 text-xs">--</span></td>
-                        }
-                        // Para apoio mesclado: usar só a data do domingo
-                        const effectiveDates = isSoundApoio && col.sunday ? [format(col.sunday, "yyyy-MM-dd")] : dates
-                        // Para células mescladas de louvor: usar data do domingo para status, mas passar quinta para o warning
-                        const isMergedLouvor = scheduleType === "louvor" && col.isMerged && col.sunday && col.thursday
-                        const sundayDateStr = col.sunday ? format(col.sunday, "yyyy-MM-dd") : effectiveDates[0]
-                        const thursdayDateStr = col.thursday ? format(col.thursday, "yyyy-MM-dd") : undefined
-                        const cacheKey = isMergedLouvor ? `merged-${sundayDateStr}` : effectiveDates[0]
-                        const assignment = builtEntries.find(e => e.schedule_date === (isMergedLouvor ? sundayDateStr : effectiveDates[0]) && e.role === role.key)
-                        return (
-                          <td key={col.colKey} className="px-2 py-2 text-center min-w-[120px]">
-                            <TooltipProvider delayDuration={300}><Tooltip><TooltipTrigger asChild>
-                                  <button onClick={async () => {
-                                      if (!membersCache[cacheKey]) {
-                                        const { getMembersWithAvailability } = await import("@/lib/schedule-builder-api")
-                                        // Para louvor mesclado, passar data de quinta para obter warning
-                                        const list = await getMembersWithAvailability(scheduleType, sundayDateStr, isMergedLouvor ? thursdayDateStr : undefined)
-                                        setMembersCache(p => ({ ...p, [cacheKey]: list }))
-                                      }
-                                      setPickerOpen({ role, dates: isMergedLouvor ? [sundayDateStr] : effectiveDates, cacheKey })
-                                    }}
-                                    className={`w-full rounded-lg border px-2 py-2 text-xs flex items-center justify-center gap-1.5 min-h-[40px] transition-all hover:ring-2 hover:ring-primary/30 active:scale-95 ${assignment ? "bg-primary/5 border-primary/20 text-foreground" : "bg-muted/30 border-dashed border-muted-foreground/20 text-muted-foreground"}`}
-                                  >
-                                    {assignment ? (<><span className="text-sm">{role.icon}</span><span className="font-semibold truncate">{assignment.member_name}</span></>) : <span className="text-muted-foreground/50">--</span>}
-                                  </button>
-                                </TooltipTrigger><TooltipContent><p className="text-xs">{assignment?.member_name || `Escalar ${role.label}`}</p></TooltipContent></Tooltip></TooltipProvider>
-                          </td>
-                        )
-                      })}
-                    </tr>
-                  )
-                })}
+                {roles.map(role => (
+                  <tr key={role.key} className="border-b hover:bg-muted/30 transition-colors">
+                    <td className="sticky left-0 z-[5] bg-background px-3 py-2.5 border-r w-[130px]"><div className="flex items-center gap-2"><span className="inline-flex items-center justify-center h-7 w-7 rounded-lg bg-primary/10 text-primary shrink-0 text-lg">{role.icon}</span><span className="font-medium text-xs truncate text-foreground">{role.label}</span></div></td>
+                    {columns.map(col => {
+                      const cell = col.cells.find(cell => cell.role.key === role.key)
+                      if (!cell) {
+                        return <td key={col.colKey} className="px-2 py-2 text-center min-w-[120px]"><span className="text-muted-foreground/30 text-xs">--</span></td>
+                      }
+                      const cacheKey = col.isMerged ? `merged-${col.dateKey}` : col.dateKey
+                      return (
+                        <td key={col.colKey} className="px-2 py-2 text-center min-w-[120px]">
+                          <TooltipProvider delayDuration={300}><Tooltip><TooltipTrigger asChild>
+                                <button onClick={async () => {
+                                    if (!membersCache[cacheKey]) {
+                                      const { getMembersWithAvailability } = await import("@/lib/schedule-builder-api")
+                                      // Para louvor mesclado, passar data de quinta para obter warning
+                                      const thursdayDate = col.isMerged && col.thursday ? format(col.thursday, "yyyy-MM-dd") : undefined
+                                      const list = await getMembersWithAvailability(scheduleType, col.dateKey, thursdayDate)
+                                      setMembersCache(p => ({ ...p, [cacheKey]: list }))
+                                    }
+                                    setPickerOpen({ role, dates: [col.dateKey], cacheKey })
+                                  }}
+                                  className={`w-full rounded-lg border px-2 py-2 text-xs flex items-center justify-center gap-1.5 min-h-[40px] transition-all hover:ring-2 hover:ring-primary/30 active:scale-95 ${cell.name ? "bg-primary/5 border-primary/20 text-foreground" : "bg-muted/30 border-dashed border-muted-foreground/20 text-muted-foreground"}`}
+                                >
+                                  {cell.name ? (<><span className="text-sm">{role.icon}</span><span className="font-semibold truncate">{cell.name}</span></>) : <span className="text-muted-foreground/50">--</span>}
+                                </button>
+                              </TooltipTrigger><TooltipContent><p className="text-xs">{cell.name || `Escalar ${role.label}`}</p></TooltipContent></Tooltip></TooltipProvider>
+                        </td>
+                      )
+                    })}
+                  </tr>
+                ))}
                 {/* Linhas de Mídia dentro da Sonoplastia — apenas domingos (culto) */}
-                {scheduleType === "sonoplastia" && (MEDIA_ROLES as readonly RoleType[]).map(role => (
+                {scheduleType === "sonoplastia" && MEDIA_ROLES.map(role => (
                   <tr key={`midia-${role.key}`} className="border-b hover:bg-muted/30 transition-colors bg-violet-50/30 dark:bg-violet-900/5">
                     <td className="sticky left-0 z-[5] bg-violet-50/30 dark:bg-violet-900/10 px-3 py-2.5 border-r w-[130px]">
                       <div className="flex items-center gap-2">
@@ -448,33 +454,29 @@ export function ScheduleBuilder({ scheduleType, onBack, showMergedCells = false 
                         </div>
                       </div>
                     </td>
-                    {groupedColumns.map(col => {
-                      // Só o domingo (culto) é escalável; ensaio fica vazio
-                      const isThursdayOnly = col.thursday && !col.sunday
-                      if (isThursdayOnly) {
+                    {columns.map(col => {
+                      const cell = col.cells.find(cell => cell.role.key === role.key)
+                      if (!cell) {
                         return <td key={col.colKey} className="px-2 py-2 text-center min-w-[120px]"><span className="text-muted-foreground/30 text-xs">--</span></td>
                       }
-                      const sundayDate = col.sunday ? format(col.sunday, "yyyy-MM-dd") : null
-                      if (!sundayDate) return <td key={col.colKey} className="px-2 py-2 text-center min-w-[120px]"><span className="text-muted-foreground/30 text-xs">--</span></td>
-                      const assignment = builtEntries.find(e => e.schedule_date === sundayDate && e.role === role.key)
                       return (
                         <td key={col.colKey} className="px-2 py-2 text-center min-w-[120px]">
                           <TooltipProvider delayDuration={300}><Tooltip><TooltipTrigger asChild>
                                 <button onClick={async () => {
                                     // Busca membros da mídia para a data do domingo
-                                    const midiaCacheKey = `midia-${sundayDate}`
+                                    const midiaCacheKey = `midia-${col.dateKey}`
                                     if (!membersCache[midiaCacheKey]) {
                                       const { getMembersWithAvailability } = await import("@/lib/schedule-builder-api")
-                                      const list = await getMembersWithAvailability("midia", sundayDate)
+                                      const list = await getMembersWithAvailability("midia", col.dateKey)
                                       setMembersCache(p => ({ ...p, [midiaCacheKey]: list }))
                                     }
-                                    setPickerOpen({ role, dates: [sundayDate], cacheKey: midiaCacheKey, isMidia: true })
+                                    setPickerOpen({ role, dates: [col.dateKey], cacheKey: midiaCacheKey, isMidia: true })
                                   }}
-                                  className={`w-full rounded-lg border px-2 py-2 text-xs flex items-center justify-center gap-1.5 min-h-[40px] transition-all hover:ring-2 hover:ring-violet-400/40 active:scale-95 ${assignment ? "bg-violet-50 dark:bg-violet-900/20 border-violet-200 dark:border-violet-800 text-foreground" : "bg-muted/30 border-dashed border-muted-foreground/20 text-muted-foreground"}`}
+                                  className={`w-full rounded-lg border px-2 py-2 text-xs flex items-center justify-center gap-1.5 min-h-[40px] transition-all hover:ring-2 hover:ring-violet-400/40 active:scale-95 ${cell.name ? "bg-violet-50 dark:bg-violet-900/20 border-violet-200 dark:border-violet-800 text-foreground" : "bg-muted/30 border-dashed border-muted-foreground/20 text-muted-foreground"}`}
                                 >
-                                  {assignment ? (<><span className="text-sm">{role.icon}</span><span className="font-semibold truncate">{assignment.member_name}</span></>) : <span className="text-muted-foreground/50">--</span>}
+                                  {cell.name ? (<><span className="text-sm">{role.icon}</span><span className="font-semibold truncate">{cell.name}</span></>) : <span className="text-muted-foreground/50">--</span>}
                                 </button>
-                              </TooltipTrigger><TooltipContent><p className="text-xs">{assignment?.member_name || `Escalar ${role.label}`}</p></TooltipContent></Tooltip></TooltipProvider>
+                              </TooltipTrigger><TooltipContent><p className="text-xs">{cell.name || `Escalar ${role.label}`}</p></TooltipContent></Tooltip></TooltipProvider>
                         </td>
                       )
                     })}
